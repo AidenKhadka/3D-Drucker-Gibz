@@ -113,6 +113,14 @@
     background: #c0392b;
   }
 </style>
+
+<!-- Firebase SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+
+<!-- jsPDF CDN für PDF-Export -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
 </head>
 <body>
 
@@ -169,14 +177,24 @@
 
 </main>
 
-<!-- jsPDF CDN für PDF-Export -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-
 <script>
 (() => {
   const { jsPDF } = window.jspdf;
 
-  let bookings = JSON.parse(localStorage.getItem("drucker")) || [];
+  // --- Firebase Config hier einfügen ---
+  const firebaseConfig = {
+    apiKey: "DEIN_API_KEY",
+    authDomain: "DEIN_PROJECT_ID.firebaseapp.com",
+    projectId: "DEIN_PROJECT_ID",
+    storageBucket: "DEIN_PROJECT_ID.appspot.com",
+    messagingSenderId: "DEINE_SENDER_ID",
+    appId: "DEINE_APP_ID"
+  };
+
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+
+  let bookings = [];
   let monday = getMonday(new Date());
 
   const statusEl = document.getElementById("status");
@@ -187,6 +205,9 @@
   const exportPdfBtn = document.getElementById("exportPdfBtn");
   const exportCsvBtn = document.getElementById("exportCsvBtn");
 
+  const bookingsCollection = db.collection('drucker_buchungen');
+
+  // Hilfsfunktionen
   function getMonday(d) {
     d = new Date(d);
     const day = d.getDay() || 7;
@@ -204,11 +225,15 @@
       end.toLocaleDateString("de-DE", { day: "numeric", month: "numeric", year: "numeric" });
   }
 
+  function capitalize(s) {
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  // Status aktualisieren
   function updateStatus() {
     const now = new Date();
     let s = "frei";
 
-    // Wenn gerade im Formular getippt wird → Wartung
     if(document.activeElement && form.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") {
       s = "wartung";
       statusEl.textContent = "Drucker in Wartung (Formulareingabe)";
@@ -216,7 +241,6 @@
       return;
     }
 
-    // Prüfen ob aktuell ein Druckauftrag läuft
     bookings.forEach(b => {
       if (b.datum === now.toISOString().split("T")[0]) {
         const start = new Date(b.datum + "T" + b.von);
@@ -234,6 +258,7 @@
     }
   }
 
+  // Kalender & Liste rendern
   function render() {
     cal.innerHTML = "";
     list.innerHTML = "";
@@ -249,7 +274,6 @@
       day.innerHTML = `<h4>${d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric" })}</h4>`;
 
       bookings.filter(b => b.datum === ds).forEach(b => {
-        // Tooltip zeigt Name, Zeit, Beschreibung
         const tooltip = `Name: ${b.name}\nZeit: ${b.von} - ${b.bis}\nProjektart: ${capitalize(b.projektart)}\nBeschreibung: ${b.beschreibung}`;
         day.innerHTML +=
           `<div class="event ${b.projektart}" data-tooltip="${tooltip}">${b.von}-${b.bis} ${b.name}</div>`;
@@ -269,22 +293,44 @@
     updateStatus();
   }
 
-  function capitalize(s) {
-    return s.charAt(0).toUpperCase() + s.slice(1);
-  }
+  // Firestore Listener: bei Änderungen sofort rendern
+  bookingsCollection.orderBy('datum').onSnapshot(snapshot => {
+    bookings = [];
+    snapshot.forEach(doc => {
+      bookings.push(doc.data());
+    });
+    render();
+  });
 
+  // Speichern über Firestore
   function save() {
-    localStorage.setItem("drucker", JSON.stringify(bookings));
+    // Lösche alle alten Einträge, schreibe dann alle neu (vereinfachte Logik)
+    bookingsCollection.get().then(snapshot => {
+      const batch = db.batch();
+      snapshot.forEach(doc => batch.delete(doc.ref));
+      bookings.forEach(b => {
+        const docRef = bookingsCollection.doc();
+        batch.set(docRef, b);
+      });
+      return batch.commit();
+    });
   }
 
+  // Löschen eines Eintrags
   window.remove = function(i) {
     if(confirm("Eintrag wirklich löschen?")) {
-      bookings.splice(i, 1);
-      save();
-      render();
+      const b = bookings[i];
+      bookingsCollection.where('name', '==', b.name)
+        .where('datum', '==', b.datum)
+        .where('von', '==', b.von)
+        .where('bis', '==', b.bis)
+        .get().then(snapshot => {
+          snapshot.forEach(doc => doc.ref.delete());
+        });
     }
   }
 
+  // Formular Submit
   form.addEventListener("submit", e => {
     e.preventDefault();
 
@@ -308,25 +354,25 @@
       return;
     }
 
-    // Zeitkonflikte vermeiden (exakte Überschneidung)
+    // Konflikte prüfen
     const conflict = bookings.find(book => book.datum === b.datum && !(b.bis <= book.von || b.von >= book.bis));
     if(conflict) {
       alert(`Zeitkonflikt mit Auftrag von ${conflict.name} (${conflict.von} - ${conflict.bis}) am ${conflict.datum}.`);
       return;
     }
 
-    bookings.push(b);
-    save();
-    render();
+    bookingsCollection.add(b)
+      .then(() => {
+        // Mailto mit Bestätigung
+        const subject = encodeURIComponent("Druckauftrag Bestätigung");
+        const body = encodeURIComponent(
+          `Hallo ${b.name},\n\nDein Druckauftrag wurde eingetragen:\nDatum: ${b.datum}\nVon: ${b.von}\nBis: ${b.bis}\nProjektart: ${capitalize(b.projektart)}\nBeschreibung:\n${b.beschreibung}\n\nVielen Dank!`
+        );
+        window.location.href = `mailto:${b.email}?subject=${subject}&body=${body}`;
 
-    // Mailto mit Bestätigung
-    const subject = encodeURIComponent("Druckauftrag Bestätigung");
-    const body = encodeURIComponent(
-      `Hallo ${b.name},\n\nDein Druckauftrag wurde eingetragen:\nDatum: ${b.datum}\nVon: ${b.von}\nBis: ${b.bis}\nProjektart: ${capitalize(b.projektart)}\nBeschreibung:\n${b.beschreibung}\n\nVielen Dank!`
-    );
-    window.location.href = `mailto:${b.email}?subject=${subject}&body=${body}`;
-
-    form.reset();
+        form.reset();
+      })
+      .catch(err => alert("Fehler beim Speichern: " + err.message));
   });
 
   document.getElementById("prev").addEventListener("click", () => {
@@ -396,11 +442,9 @@
       b.beschreibung
     ]);
 
-    // AutoTable Plugin ist nicht eingebunden, deshalb bauen wir einfachen Text-Output:
     let y = 30;
     rows.forEach((row,i) => {
       let text = columns.map((col,j) => `${col}: ${row[j]}`).join(' | ');
-      // Zeilenumbruch falls zu lang
       let lines = doc.splitTextToSize(text, 180);
       doc.text(lines, 14, y);
       y += lines.length * 7;
@@ -414,7 +458,7 @@
   });
 
   render();
-  setInterval(updateStatus, 2000); // Status alle 2 Sek. prüfen, falls Zeit läuft
+  setInterval(updateStatus, 2000);
 
 })();
 </script>
