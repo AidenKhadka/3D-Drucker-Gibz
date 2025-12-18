@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Drucker-Planung & Gerätemanagement GIBZ</title>
+
+<style>
+  body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: #f4f6f8;
+    margin: 0; padding: 0;
+  }
+  header {
+    background: #2c3e50; padding: 25px; text-align: center;
+  }
+  header h1 {
+    color: white; margin: 0;
+  }
+  main {
+    max-width: 1200px; margin: 30px auto; background: white;
+    padding: 30px; border-radius: 15px;
+  }
+  h2 {
+    color: #2c3e50;
+  }
+  button {
+    padding: 8px 14px; border-radius: 8px; border: none;
+    background: #2980b9; color: white; font-weight: bold;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #1f6391;
+  }
+  form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit,minmax(220px,1fr));
+    gap: 15px;
+  }
+  input, select, textarea {
+    padding: 10px; border-radius: 8px; border: 1px solid #ccc;
+    width: 100%;
+  }
+  label {
+    font-weight: bold;
+    display: flex;
+    flex-direction: column;
+  }
+  .status {
+    padding: 15px; border-radius: 10px; font-weight: bold; width: 260px; color: white;
+    margin-bottom: 20px;
+  }
+  .frei {
+    background: #27ae60;
+  }
+  .druckt {
+    background: #f39c12;
+  }
+  .wartung {
+    background: #c0392b;
+  }
+  .calendar-header {
+    display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;
+  }
+  .calendar-grid {
+    display: grid; grid-template-columns: repeat(7,1fr); gap: 10px;
+  }
+  .day {
+    background: #ecf0f1; padding: 10px; border-radius: 10px; min-height: 130px;
+    position: relative;
+  }
+  .day h4 {
+    margin: 0 0 5px 0;
+  }
+  .event {
+    padding: 6px; border-radius: 6px; color: white; margin-bottom: 5px;
+    font-size: 0.85em; cursor: default; position: relative;
+  }
+  .unterricht {
+    background: #27ae60;
+  }
+  .standard {
+    background: #f1c40f; color: black;
+  }
+  .sonder {
+    background: #c0392b;
+  }
+  .event:hover::after {
+    content: attr(data-tooltip);
+    white-space: pre-line;
+    position: absolute;
+    left: 0; top: 110%;
+    background: #2c3e50;
+    color: white;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 0.9em;
+    width: 220px;
+    z-index: 10;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+  }
+  #list {
+    margin-top: 10px;
+  }
+  .entry {
+    display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid #ddd; padding: 6px 0;
+  }
+  .delete {
+    background: #e74c3c;
+  }
+  .delete:hover {
+    background: #c0392b;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Drucker-Planung & Gerätemanagement GIBZ</h1>
+</header>
+
+<main>
+
+<h2>Druckerstatus</h2>
+<div id="status" class="status frei">Drucker bereit</div>
+
+<hr>
+
+<h2>Druckauftrag erfassen</h2>
+<form id="form">
+  <input id="name" placeholder="Name" required autocomplete="off" />
+  <input id="email" type="email" placeholder="E-Mail" required autocomplete="off" />
+  <select id="projektart" required>
+    <option value="">Projektart</option>
+    <option value="unterricht">Unterricht</option>
+    <option value="standard">Standard</option>
+    <option value="sonder">Sonderprojekt</option>
+  </select>
+  <label>Von
+    <input type="time" id="von" required />
+  </label>
+  <label>Bis
+    <input type="time" id="bis" required />
+  </label>
+  <input type="date" id="datum" required />
+  <textarea id="beschreibung" placeholder="Beschreibung" required></textarea>
+  <button>Druckauftrag speichern</button>
+</form>
+
+<hr>
+
+<h2>Kalenderübersicht (Woche)</h2>
+<div class="calendar-header">
+  <button id="prev">← Vorherige Woche</button>
+  <strong id="weekLabel"></strong>
+  <button id="next">Nächste Woche →</button>
+</div>
+
+<div id="calendar" class="calendar-grid"></div>
+
+<hr>
+
+<h2>Einträge</h2>
+<div id="list"></div>
+
+<button id="exportPdfBtn">PDF Export</button>
+<button id="exportCsvBtn">CSV Export</button>
+
+</main>
+
+<!-- jsPDF CDN für PDF-Export -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<script>
+(() => {
+  const { jsPDF } = window.jspdf;
+
+  let bookings = JSON.parse(localStorage.getItem("drucker")) || [];
+  let monday = getMonday(new Date());
+
+  const statusEl = document.getElementById("status");
+  const cal = document.getElementById("calendar");
+  const list = document.getElementById("list");
+  const weekLabel = document.getElementById("weekLabel");
+  const form = document.getElementById("form");
+  const exportPdfBtn = document.getElementById("exportPdfBtn");
+  const exportCsvBtn = document.getElementById("exportCsvBtn");
+
+  function getMonday(d) {
+    d = new Date(d);
+    const day = d.getDay() || 7;
+    d.setDate(d.getDate() - day + 1);
+    d.setHours(0,0,0,0);
+    return d;
+  }
+
+  function renderWeekLabel() {
+    const end = new Date(monday);
+    end.setDate(end.getDate() + 6);
+    weekLabel.textContent =
+      monday.toLocaleDateString("de-DE", { day: "numeric", month: "numeric", year: "numeric" }) +
+      " – " +
+      end.toLocaleDateString("de-DE", { day: "numeric", month: "numeric", year: "numeric" });
+  }
+
+  function updateStatus() {
+    const now = new Date();
+    let s = "frei";
+
+    // Wenn gerade im Formular getippt wird → Wartung
+    if(document.activeElement && form.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") {
+      s = "wartung";
+      statusEl.textContent = "Drucker in Wartung (Formulareingabe)";
+      statusEl.className = "status wartung";
+      return;
+    }
+
+    // Prüfen ob aktuell ein Druckauftrag läuft
+    bookings.forEach(b => {
+      if (b.datum === now.toISOString().split("T")[0]) {
+        const start = new Date(b.datum + "T" + b.von);
+        const end = new Date(b.datum + "T" + b.bis);
+        if (now >= start && now <= end) s = "druckt";
+      }
+    });
+
+    if(s === "frei") {
+      statusEl.textContent = "Drucker bereit";
+      statusEl.className = "status frei";
+    } else if(s === "druckt") {
+      statusEl.textContent = "Drucker druckt";
+      statusEl.className = "status druckt";
+    }
+  }
+
+  function render() {
+    cal.innerHTML = "";
+    list.innerHTML = "";
+    renderWeekLabel();
+
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday);
+      d.setDate(d.getDate() + i);
+      const ds = d.toISOString().split("T")[0];
+
+      const day = document.createElement("div");
+      day.className = "day";
+      day.innerHTML = `<h4>${d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric" })}</h4>`;
+
+      bookings.filter(b => b.datum === ds).forEach(b => {
+        // Tooltip zeigt Name, Zeit, Beschreibung
+        const tooltip = `Name: ${b.name}\nZeit: ${b.von} - ${b.bis}\nProjektart: ${capitalize(b.projektart)}\nBeschreibung: ${b.beschreibung}`;
+        day.innerHTML +=
+          `<div class="event ${b.projektart}" data-tooltip="${tooltip}">${b.von}-${b.bis} ${b.name}</div>`;
+      });
+
+      cal.appendChild(day);
+    }
+
+    bookings.forEach((b, i) => {
+      list.innerHTML +=
+        `<div class="entry">
+          ${b.name} – ${b.datum} ${b.von}-${b.bis}
+          <button class="delete" onclick="remove(${i})">Löschen</button>
+        </div>`;
+    });
+
+    updateStatus();
+  }
+
+  function capitalize(s) {
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function save() {
+    localStorage.setItem("drucker", JSON.stringify(bookings));
+  }
+
+  window.remove = function(i) {
+    if(confirm("Eintrag wirklich löschen?")) {
+      bookings.splice(i, 1);
+      save();
+      render();
+    }
+  }
+
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+
+    const b = {
+      name: form.name.value.trim(),
+      email: form.email.value.trim(),
+      projektart: form.projektart.value,
+      datum: form.datum.value,
+      von: form.von.value,
+      bis: form.bis.value,
+      beschreibung: form.beschreibung.value.trim()
+    };
+
+    if (!b.name || !b.email || !b.projektart || !b.datum || !b.von || !b.bis || !b.beschreibung) {
+      alert("Bitte alle Felder ausfüllen.");
+      return;
+    }
+
+    if (b.von >= b.bis) {
+      alert("Endzeitpunkt muss nach Startzeitpunkt liegen.");
+      return;
+    }
+
+    // Zeitkonflikte vermeiden (exakte Überschneidung)
+    const conflict = bookings.find(book => book.datum === b.datum && !(b.bis <= book.von || b.von >= book.bis));
+    if(conflict) {
+      alert(`Zeitkonflikt mit Auftrag von ${conflict.name} (${conflict.von} - ${conflict.bis}) am ${conflict.datum}.`);
+      return;
+    }
+
+    bookings.push(b);
+    save();
+    render();
+
+    // Mailto mit Bestätigung
+    const subject = encodeURIComponent("Druckauftrag Bestätigung");
+    const body = encodeURIComponent(
+      `Hallo ${b.name},\n\nDein Druckauftrag wurde eingetragen:\nDatum: ${b.datum}\nVon: ${b.von}\nBis: ${b.bis}\nProjektart: ${capitalize(b.projektart)}\nBeschreibung:\n${b.beschreibung}\n\nVielen Dank!`
+    );
+    window.location.href = `mailto:${b.email}?subject=${subject}&body=${body}`;
+
+    form.reset();
+  });
+
+  document.getElementById("prev").addEventListener("click", () => {
+    monday.setDate(monday.getDate() - 7);
+    render();
+  });
+
+  document.getElementById("next").addEventListener("click", () => {
+    monday.setDate(monday.getDate() + 7);
+    render();
+  });
+
+  // CSV Export
+  exportCsvBtn.addEventListener("click", () => {
+    if(bookings.length === 0) {
+      alert("Keine Buchungen zum Exportieren.");
+      return;
+    }
+    const header = ['Name', 'E-Mail', 'Datum', 'Von', 'Bis', 'Projektart', 'Beschreibung'];
+    const csvRows = [
+      header.join(',')
+    ];
+
+    bookings.forEach(b => {
+      const row = [
+        `"${b.name.replace(/"/g, '""')}"`,
+        `"${b.email.replace(/"/g, '""')}"`,
+        b.datum,
+        b.von,
+        b.bis,
+        capitalize(b.projektart),
+        `"${b.beschreibung.replace(/"/g, '""')}"`
+      ];
+      csvRows.push(row.join(','));
+    });
+
+    const csvString = csvRows.join('\r\n');
+    const blob = new Blob([csvString], {type: 'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `drucker_buchungen_${new Date().toISOString().slice(0,10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  // PDF Export via jsPDF
+  exportPdfBtn.addEventListener("click", () => {
+    if(bookings.length === 0){
+      alert("Keine Buchungen zum Exportieren.");
+      return;
+    }
+    const doc = new jsPDF();
+
+    doc.setFontSize(18);
+    doc.text("Drucker Buchungen", 14, 22);
+    doc.setFontSize(12);
+
+    const columns = ["Name", "E-Mail", "Datum", "Von", "Bis", "Projektart", "Beschreibung"];
+    const rows = bookings.map(b => [
+      b.name,
+      b.email,
+      b.datum,
+      b.von,
+      b.bis,
+      capitalize(b.projektart),
+      b.beschreibung
+    ]);
+
+    // AutoTable Plugin ist nicht eingebunden, deshalb bauen wir einfachen Text-Output:
+    let y = 30;
+    rows.forEach((row,i) => {
+      let text = columns.map((col,j) => `${col}: ${row[j]}`).join(' | ');
+      // Zeilenumbruch falls zu lang
+      let lines = doc.splitTextToSize(text, 180);
+      doc.text(lines, 14, y);
+      y += lines.length * 7;
+      if(y > 280){
+        doc.addPage();
+        y = 20;
+      }
+    });
+
+    doc.save(`drucker_buchungen_${new Date().toISOString().slice(0,10)}.pdf`);
+  });
+
+  render();
+  setInterval(updateStatus, 2000); // Status alle 2 Sek. prüfen, falls Zeit läuft
+
+})();
+</script>
+
+</body>
+</html>
